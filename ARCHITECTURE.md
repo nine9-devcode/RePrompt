@@ -23,25 +23,38 @@
 
 ## ภาพรวม
 
-ระบบมี 3 ส่วนที่แยกจากกันชัดเจน และคุยกันผ่าน HTTP อย่างเดียว
+ตอนใช้งาน **ทั้งระบบคือ process เดียวบนพอร์ตเดียว** — ASP.NET เสิร์ฟทั้งหน้าเว็บ Angular ที่ build แล้ว
+และ API ส่วนหน้าเว็บที่รันในเบราว์เซอร์คุยกับ API ผ่าน HTTP อย่างเดียว
 
 ```mermaid
 graph LR
     subgraph browser["เบราว์เซอร์"]
-        NG["Angular 19<br/>localhost:4200"]
+        NG["แอป Angular 19<br/>(ไฟล์ static ที่ build แล้ว)"]
     end
 
-    subgraph server["เครื่องเดียวกัน"]
-        API["ASP.NET Core 10<br/>localhost:5144"]
+    subgraph server["ASP.NET Core 10 — localhost:5144"]
+        WEB["เสิร์ฟหน้าเว็บ<br/>frontend/dist"]
+        API["/api"]
+        IMG["/uploads, /thumbnails"]
         DB[("SQLite<br/>reprompt.db")]
         FS["ดิสก์<br/>wwwroot/uploads<br/>wwwroot/thumbnails"]
     end
 
-    NG -- "JSON ผ่าน /api" --> API
-    NG -- "โหลดรูปจาก /uploads และ /thumbnails" --> API
+    WEB -- "โหลดหน้าเว็บครั้งแรก" --> NG
+    NG -- "JSON" --> API
+    NG -- "โหลดรูป" --> IMG
     API --> DB
     API --> FS
+    IMG --> FS
 ```
+
+ตอนแก้โค้ดใช้ `start-reprompt.bat dev` แทน — หน้าเว็บรันผ่าน `ng serve` ที่พอร์ต 4200 เพื่อให้ hot reload ได้
+และคุยกับ API ที่ 5144 ข้ามพอร์ตผ่าน CORS
+
+> **ทำไมไม่รัน `ng serve` ตลอด:** วัดแล้วเวลาเปิดโปรแกรม ~26 วินาที มาจาก `ng serve` คอมไพล์ใหม่ทุกครั้งเกือบทั้งหมด
+> ส่วน backend ใช้แค่ ~1.3 วินาที การเปลี่ยนภาษาหรือ framework ฝั่ง backend จึงช่วยได้อย่างมากแค่วินาทีเดียว
+> ทางแก้ที่ตรงจุดคือ build หน้าเว็บทิ้งไว้ครั้งเดียว (ได้ไฟล์ static ~600 KB) แล้วให้ .NET เสิร์ฟ —
+> เปิดโปรแกรมเหลือ ~1–2 วินาที ไม่ต้องเปลี่ยนภาษาอะไรเลย
 
 จุดที่มักถูกเข้าใจผิด: **รูปภาพไม่ได้เก็บในฐานข้อมูล** ฐานข้อมูลเก็บแค่ *ที่อยู่* ของไฟล์
 (`/uploads/abc123.png`) ส่วนตัวไฟล์อยู่บนดิสก์ ทำให้ backup ต้องเอาทั้งสองอย่าง
@@ -59,39 +72,78 @@ graph LR
 sequenceDiagram
     participant U as ผู้ใช้
     participant F as prompt-form.component.ts
+    participant P as png-text.ts
+    participant G as generation-params.ts
     participant E as exifr
 
-    U->>F: ลากไฟล์ .png เข้ามา
+    U->>F: ลากไฟล์เข้ามา
     Note over F: @HostListener('window:drop')
-    F->>F: processFile(file)
-    F->>F: เติมชื่อเรื่องจากชื่อไฟล์
-    F->>F: FileReader → แสดงตัวอย่างรูป
-    F->>E: await import('exifr') แล้ว parse
-    E-->>F: { parameters: "ข้อความยาว ๆ" }
-    F->>F: parseSDParameters()
-    F->>F: patchValue() เติมทุกช่อง
-    F->>F: checkNsfwKeywords()
+    F->>F: เติมชื่อเรื่องจากชื่อไฟล์ + แสดงตัวอย่างรูป
+    F->>P: readPngTextChunks(file)
+    P-->>F: text chunk ทั้งหมดในไฟล์
+    F->>G: extractGenerationParams
+    alt ไม่ใช่ PNG หรือไม่เจอข้อมูล
+        F->>E: import('exifr') แล้วอ่าน EXIF ของ JPEG
+        E-->>F: UserComment
+        F->>G: extractGenerationParams
+    end
+    G-->>F: prompt, seed, steps, ...
+    F->>F: เติมเฉพาะช่องที่มีข้อมูล แล้วเช็คคำ NSFW
 ```
 
-**ไฟล์:** [`prompt-form.component.ts`](frontend/src/app/features/prompt-form/prompt-form.component.ts)
+**ไฟล์:** [`png-text.ts`](frontend/src/app/core/metadata/png-text.ts) อ่านไฟล์,
+[`generation-params.ts`](frontend/src/app/core/metadata/generation-params.ts) แปลความ —
+ทั้งสองไม่ผูกกับ Angular จึงเขียนเทสต์แยกได้
 
-Automatic1111 ฝังการตั้งค่าไว้ใน **PNG `tEXt` chunk** คีย์ชื่อ `parameters` ส่วนเครื่องมืออื่น
-ใส่ไว้ใน **EXIF `UserComment`** ของ JPEG โค้ดจึงอ่านทั้งสองที่:
+#### metadata อยู่ตรงไหนในไฟล์
 
-```ts
-const rawParams = metadata?.parameters || metadata?.UserComment;
-```
+| เครื่องมือ | เก็บที่ | หน้าตา |
+| --- | --- | --- |
+| Automatic1111, Forge, SD.Next | PNG chunk `parameters` | ข้อความแบน ๆ มีป้ายกำกับ |
+| JPEG จากเครื่องมือต่าง ๆ | EXIF `UserComment` | ข้อความแบบเดียวกับ A1111 |
+| **ComfyUI** | PNG chunk `prompt` | **JSON ของ node graph ทั้งผัง** |
 
-`exifr` คืนมาเป็น **ก้อนข้อความเดียว** หน้าตาแบบนี้:
+แบบ A1111 อ่านง่ายเพราะมีป้ายบอก:
 
 ```
 masterpiece, neon city street at night
 Negative prompt: blurry, lowres
-Steps: 28, Sampler: DPM++ 2M Karras, CFG scale: 7.5, Seed: 3942611316, Model: sd_xl_base_1.0
+Steps: 28, Sampler: DPM++ 2M, Schedule type: Karras, CFG scale: 7.5, Seed: 3942611316, Model: sd_xl_base_1.0
 ```
 
-การแยกเป็นแต่ละช่องคือ `parseSDParameters()` ที่เขียนเอง ไม่ใช่ของ library — ตัดที่คำว่า
-`Negative prompt:` และ `Steps:` แล้วใช้ regex ดึงค่าที่เหลือ
+ตัดที่บรรทัดสุดท้ายที่ขึ้นต้นด้วย `Steps:` (ไม่ใช่ `Steps:` ตัวแรกที่เจอ เผื่อ prompt มีคำนี้อยู่)
+แล้วอ่านแต่ละค่าด้วย regex ที่ **ยึดกับต้นบรรทัดหรือหลังจุลภาค** — ไม่อย่างนั้น `Seed:` จะไปจับ `Variation seed:`
+และ `Sampler:` จะไปจับ `Hires sampler:` ได้
+
+#### ComfyUI ยากกว่าเพราะต้องเดินกราฟ
+
+ใน graph ของ ComfyUI ไม่มีช่องไหนเขียนว่า "positive prompt" — แยกได้จาก **สายที่ต่อเข้า sampler** เท่านั้น
+
+```mermaid
+graph LR
+    CK["CheckpointLoaderSimple<br/>ckpt_name"] --> LO["LoraLoader"]
+    LO -- "model" --> KS["KSampler<br/>seed, steps, cfg, sampler"]
+    T1["CLIPTextEncode<br/>text A"] -- "positive" --> KS
+    T2["CLIPTextEncode<br/>text B"] -- "negative" --> KS
+    LT["EmptyLatentImage"] -- "latent_image" --> KS
+```
+
+ขั้นตอนที่ `parseComfyUiPrompt()` ทำ:
+
+1. **หา sampler หลัก** — sampler คือ node ที่มีสาย `latent_image` เข้า ถ้ามีหลายตัว (hires fix, SDXL refiner)
+   เลือกตัวที่ latent **ไม่ได้มาจาก sampler ตัวอื่น** นั่นคือรอบแรกที่กำหนดภาพ
+   เป็นการเช็คจากโครงสร้างจริง ไม่ได้เดาจาก denoise หรือเลข node
+2. **ตามสาย `positive` / `negative`** ย้อนไปหา node ที่มีข้อความ — ผ่าน ControlNet, ConditioningCombine,
+   FluxGuidance ได้ และรองรับ encoder ของ SDXL (`text_g` / `text_l`) กับ Flux
+3. **ตามสาย `model`** ย้อนผ่าน LoRA ไปถึงไฟล์โมเดล แล้วตัดโฟลเดอร์กับนามสกุลทิ้ง
+   ให้ชื่อตรงกับที่ A1111 รายงาน ตัวกรองตามโมเดลจะได้ใช้ข้ามสองเครื่องมือได้
+4. **workflow แบบ Flux** ไม่มี positive/negative บน sampler เลย ค่าต่าง ๆ แยกไปอยู่ใน node อื่น
+   (`RandomNoise` เก็บ seed, `BasicScheduler` เก็บ steps, `KSamplerSelect` เก็บ sampler) จึงต้องตามไปอ่าน
+
+> **seed ต้องอ่านเป็นข้อความ:** seed ของ ComfyUI สูงได้ถึง 2⁶⁴ แต่ตัวเลขใน JavaScript แม่นยำแค่ 2⁵³
+> `JSON.parse` ธรรมดาจะเปลี่ยน `18446744073709551615` เป็น `18446744073709552000` — คือ**ภาพคนละภาพ**
+> สำหรับเครื่องมือที่มีไว้สร้างภาพเดิมซ้ำ นี่คือบั๊กที่ร้ายที่สุดที่เป็นไปได้ จึงแปลงตัวเลขยาว 16 หลักขึ้นไป
+> เป็นข้อความก่อน parse และฐานข้อมูลก็เก็บ seed เป็นข้อความอยู่แล้ว
 
 > **ทำไมอ่านฝั่งเบราว์เซอร์:** ผู้ใช้เห็นผลทันทีตั้งแต่ยังไม่กดบันทึก ถ้าดึงมาผิดก็แก้ก่อนได้
 > และเซิร์ฟเวอร์ไม่ต้องแบกงาน parse
@@ -375,7 +427,10 @@ erDiagram
 | **เก็บรูปบนดิสก์ ไม่เก็บใน DB** | DB ไม่บวม, เสิร์ฟรูปได้เร็วผ่าน static file | ต้องเขียนโค้ดคุมให้ DB กับดิสก์ตรงกัน |
 | **Minimal API ไม่ใช่ Controller** | โค้ดน้อยกว่า เห็น route กับ handler อยู่ติดกัน | ต้องเรียก validation เอง (minimal API ไม่รัน DataAnnotations ให้) |
 | **Signals ไม่ใช่ NgRx** | โปรเจกต์ขนาดนี้ NgRx เป็น boilerplate ที่ไม่ได้แก้ปัญหาอะไร | ถ้าโตขึ้นมากอาจต้องรื้อ |
-| **อ่าน metadata ฝั่ง client** | เห็นผลทันทีก่อนบันทึก, เซิร์ฟเวอร์ไม่ต้องทำงาน | ต้องพึ่ง `exifr` ทำงานถูกต้องในเบราว์เซอร์ |
+| **อ่าน metadata ฝั่ง client** | เห็นผลทันทีก่อนบันทึก, เซิร์ฟเวอร์ไม่ต้องทำงาน | parser อยู่ใน bundle ของหน้าฟอร์ม (โหลดแบบ lazy) |
+| **อ่าน PNG text chunk เอง ไม่ใช้ exifr** | exifr อ่าน `iTXt` (prompt ภาษาไทย) ไม่ได้ และไม่อ่าน chunk ที่อยู่ลึกในไฟล์ | โค้ดที่ต้องดูแลเพิ่ม ~100 บรรทัด — exifr ยังเก็บไว้สำหรับ JPEG |
+| **.NET เสิร์ฟหน้าเว็บ ไม่รัน `ng serve`** | เปิดโปรแกรม ~26 วินาที → ~1–2 วินาที, หน้าต่างเดียว, ไม่ต้องมี Node ตอนใช้งาน | ต้อง build หน้าเว็บก่อน (launcher ทำให้อัตโนมัติเมื่อโค้ดเปลี่ยน) |
+| **ไม่ใช้ SSR** | ทุกหน้าดึงข้อมูลสดจาก API, SSR ที่เคยตั้งไว้ render จริง 0 หน้า แต่ build server bundle 2.6 MB ทุกครั้ง | หน้าแรกต้องรอ JavaScript โหลด — ไม่สำคัญสำหรับแอปบนเครื่องตัวเอง |
 | **SkiaSharp ไม่ใช่ ImageSharp** | ImageSharp v4 ต้องซื้อ license ซึ่งขัดกับการเปิด MIT | API ไม่สะดวกเท่า |
 | **ไม่มีระบบ login** | ออกแบบให้รันบนเครื่องตัวเอง | **ห้าม deploy ให้คนอื่นเข้าถึงก่อนใส่ auth** |
 
@@ -440,6 +495,26 @@ infinite scroll ใช้ observer จับ sentinel ที่ท้ายร�
 
 เรื่องเดียวกันนี้ทำให้ต้องใช้ `ToLowerInvariant()` กับชื่อแท็กด้วย
 
+### 6. "ใช้ได้กับไฟล์ทดสอบ" ไม่เท่ากับ "ใช้ได้กับไฟล์จริง"
+
+ตอนเพิ่มการอ่าน ComfyUI เทสต์ผ่านหมด แต่พอลองกับไฟล์ PNG ที่สร้างเลียนแบบของจริงในเบราว์เซอร์
+เจออีก 2 ปัญหาที่เทสต์แบบ object ไม่มีทางเห็น:
+
+- **prompt ภาษาไทยอ่านไม่ได้เลย** — และเป็นบั๊กที่มีมาตั้งแต่แรกด้วย Python เขียน `iTXt` แทน `tEXt`
+  ทันทีที่ข้อความมีตัวอักษรนอก Latin-1 ซึ่งไม่ใช่แค่ภาษาไทย แต่รวม emoji และเครื่องหมายคำพูดโค้ง `“ ”`
+  ที่ติดมาตอน copy-paste ด้วย ส่วน `exifr` ไม่อ่าน `iTXt`
+- **chunk ที่อยู่ลึกในไฟล์ไม่ถูกอ่าน** — `exifr` อ่านแค่ช่วงต้นไฟล์ ถ้า `prompt` อยู่หลัง `workflow` ขนาด 150 KB ก็หายไป
+
+แก้โดยเขียนตัวอ่าน chunk เองที่เดินทั้งไฟล์ แล้วเพิ่มกรณีเหล่านี้เป็นเทสต์ระดับไบต์
+บทเรียน: ถ้าข้อมูลมาจากไฟล์ ต้องทดสอบกับ**ไบต์จริง** ไม่ใช่แค่ object ที่ library น่าจะคืนมา
+
+### 7. เทสต์ที่ไม่เคยแดง อาจไม่ได้ทดสอบอะไร
+
+parser ใหม่ผ่านเทสต์ทั้งหมดตั้งแต่รอบแรก ซึ่งน่าสงสัยมากกว่าน่าดีใจ จึงลอง **จงใจทำโค้ดพัง 3 จุด**
+(ไม่ยึด regex กับต้นบรรทัด, parse seed ด้วย `JSON.parse` ธรรมดา, เลือก sampler จากเลข node)
+แล้วดูว่าเทสต์จับได้ไหม — จับได้ทั้ง 3 จุด จุดละ 1 เทสต์ตรงตามที่ตั้งใจ
+วิธีนี้เรียกว่า mutation testing ทำมือแบบนี้ก็ได้ ไม่ต้องใช้เครื่องมือ
+
 ---
 
 ## ทดสอบอะไรบ้าง
@@ -447,10 +522,13 @@ infinite scroll ใช้ observer จับ sentinel ที่ท้ายร�
 | ชุด | จำนวน | ครอบอะไร |
 | --- | --- | --- |
 | Backend (xUnit) | 48 | การตรวจ path (traversal, absolute path, นามสกุลปลอม), การอ่าน magic bytes, การย่อรูป, การ normalize แท็ก |
-| Frontend (Karma) | 27 | การประกอบ query param, การเก็บ/อ่านค่า settings, การเปลี่ยนสถานะ health |
+| Frontend (Karma) | 70 | การอ่าน metadata (A1111, ComfyUI 7 แบบ workflow, PNG chunk ระดับไบต์), query param, settings, health |
 
 เทสต์ฝั่ง backend เน้นไปที่ `ImageStorageService` เป็นพิเศษ เพราะเป็นจุดเดียวที่กั้นระหว่าง
 ข้อมูลจากผู้ใช้กับระบบไฟล์ — ถ้าจะเขียนเทสต์ให้คุ้มที่สุดที่เดียว ที่นี่คือที่นั้น
+
+ฝั่ง frontend เทสต์ส่วนใหญ่อยู่ที่การอ่าน metadata เพราะเป็นฟีเจอร์หลัก และเป็นจุดที่ input มาจากภายนอก
+หลากหลายที่สุด — แต่ละเครื่องมือ แต่ละรุ่น เขียนไฟล์ไม่เหมือนกัน
 
 ```bash
 dotnet test

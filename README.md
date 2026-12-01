@@ -37,7 +37,7 @@
 
 | | |
 | --- | --- |
-| **ดึงข้อมูลจากไฟล์ภาพอัตโนมัติ** | ลากรูปที่เจนจาก Stable Diffusion เข้ามา ระบบอ่าน metadata ในไฟล์แล้วเติม prompt, negative prompt, steps, sampler, CFG scale, seed และชื่อโมเดลให้เอง |
+| **ดึงข้อมูลจากไฟล์ภาพอัตโนมัติ** | ลากรูปที่เจนจาก Stable Diffusion เข้ามา ระบบอ่าน metadata ในไฟล์แล้วเติม prompt, negative prompt, steps, sampler, CFG scale, seed และชื่อโมเดลให้เอง — รองรับทั้ง **Automatic1111** (รวม Forge, SD.Next) และ **ComfyUI** รวมถึง prompt ภาษาไทยและภาษาอื่นที่ไม่ใช่อังกฤษ |
 | **แกลเลอรีแบบ Pinterest** | เรียงแบบ masonry รองรับรูปหลายอัตราส่วน เลื่อนลงโหลดต่อเนื่อง และใช้ภาพย่อ (thumbnail) เพื่อให้โหลดไว |
 | **แท็ก** | ติดแท็กได้หลายอันต่อรูป กดที่แท็กเพื่อกรอง และกรองหลายแท็กพร้อมกันเพื่อแคบผลลัพธ์ลง |
 | **ค้นหาและกรอง** | ค้นหาตามชื่อ กรองตามหมวดหมู่ โมเดล หรือแท็ก — ทำงานฝั่งเซิร์ฟเวอร์ทั้งหมด |
@@ -57,7 +57,7 @@
 | **หลังบ้าน** | ASP.NET Core 10 Minimal APIs, Entity Framework Core |
 | **ฐานข้อมูล** | SQLite (ไฟล์เดียว ไม่ต้องติดตั้ง database server) |
 | **รูปภาพ** | เก็บบนดิสก์ สร้าง thumbnail ด้วย SkiaSharp |
-| **อ่าน metadata** | `exifr` (ทำงานในเบราว์เซอร์) |
+| **อ่าน metadata** | ตัวอ่าน PNG text chunk ที่เขียนเอง (ไม่พึ่ง library) + `exifr` สำหรับ JPEG — ทำงานในเบราว์เซอร์ |
 | **คุณภาพโค้ด** | ESLint + Prettier, xUnit (backend), Karma + Jasmine (frontend), GitHub Actions CI |
 
 ---
@@ -65,6 +65,7 @@
 ## เริ่มใช้งาน (Getting started)
 
 **ต้องมีก่อน:** [.NET SDK 10](https://dotnet.microsoft.com/download) และ [Node.js 20](https://nodejs.org/) ขึ้นไป
+(Node ใช้แค่ตอน build หน้าเว็บ ตอนใช้งานจริงไม่ต้องมี)
 
 ### Windows — คลิกเดียว
 
@@ -72,19 +73,29 @@
 start-reprompt.bat
 ```
 
-สคริปต์จะติดตั้ง dependency ที่ขาด เคลียร์พอร์ตที่ค้าง เปิดทั้งสองฝั่ง แล้วเปิดเบราว์เซอร์ให้เมื่อพร้อม
+เปิดที่ <http://localhost:5144> — **หน้าต่างเดียว พอร์ตเดียว** ปิดหน้าต่างก็คือหยุดโปรแกรม
 
-### รันแยกส่วน (Manual)
+- **ครั้งแรก** ประมาณ 30 วินาที (ติดตั้ง dependency และ build ทั้งสองฝั่ง)
+- **ครั้งต่อไป** ประมาณ 1–2 วินาที — สคริปต์ build ใหม่เฉพาะฝั่งที่โค้ดเปลี่ยน ถ้าไม่มีอะไรเปลี่ยนก็ข้ามไปเลย
+
+ตอนแก้โค้ดและอยากเห็นผลทันที (hot reload) ใช้โหมด dev ซึ่งเปิด 2 หน้าต่าง หน้าเว็บอยู่ที่ <http://localhost:4200>:
+
+```bat
+start-reprompt.bat dev
+```
+
+### รันเอง (Manual)
+
+```bash
+cd frontend && npm install && npm run build
+```
 
 ```bash
 cd backend/RePrompt.Api && dotnet run
 ```
 
-```bash
-cd frontend && npm install && npm start
-```
-
-เปิด <http://localhost:4200> (API อยู่ที่ `http://localhost:5144`)
+เปิด <http://localhost:5144> — ASP.NET เสิร์ฟทั้งหน้าเว็บที่ build แล้วและ API จากพอร์ตเดียวกัน
+ถ้ายังไม่ได้ build หน้าเว็บ เซิร์ฟเวอร์ก็ยังรันได้ แต่จะมีแค่ API (ใช้ `npm start` ใน `frontend/` แทนได้ที่พอร์ต 4200)
 
 ฐานข้อมูลถูกสร้างและ migrate ให้อัตโนมัติตอนเปิดเซิร์ฟเวอร์ครั้งแรก — ไม่ต้องรัน `dotnet ef database update` เอง
 
@@ -119,9 +130,13 @@ backend/
 
 frontend/src/
   app/core/         services (HTTP, settings, toast) และ TypeScript models
+  app/core/metadata/  อ่าน metadata จากรูป: PNG text chunk, A1111, ComfyUI
   app/features/     prompt-list (แกลเลอรี + modal), prompt-form, settings
   app/shared/       prompt-card, filter-bar, tag-input, confirm-dialog, nsfw-overlay
   environments/     API base url แยก dev/prod
+
+scripts/
+  build-if-stale.ps1  build เฉพาะฝั่งที่โค้ดเปลี่ยน (start-reprompt.bat เรียกใช้)
 ```
 
 ---
