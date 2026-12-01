@@ -4,11 +4,9 @@ import {
   DestroyRef,
   HostListener,
   OnInit,
-  PLATFORM_ID,
   inject,
   signal,
 } from '@angular/core';
-import { isPlatformBrowser } from '@angular/common';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormBuilder, ReactiveFormsModule, Validators } from '@angular/forms';
 import { Router, RouterLink, ActivatedRoute } from '@angular/router';
@@ -16,6 +14,8 @@ import { PromptService } from '../../core/services/prompt.service';
 import { SettingsService } from '../../core/services/settings.service';
 import { ToastService } from '../../core/services/toast.service';
 import { Prompt, Suggestions } from '../../core/models/prompt.model';
+import { GenerationParams, extractGenerationParams } from '../../core/metadata/generation-params';
+import { readPngTextChunks } from '../../core/metadata/png-text';
 import { TagInputComponent } from '../../shared/components/tag-input/tag-input.component';
 
 interface ImageMeta {
@@ -46,7 +46,6 @@ export class PromptFormComponent implements OnInit {
   private readonly router = inject(Router);
   private readonly route = inject(ActivatedRoute);
   private readonly destroyRef = inject(DestroyRef);
-  private readonly isBrowser = isPlatformBrowser(inject(PLATFORM_ID));
 
   readonly promptForm = this.fb.nonNullable.group({
     title: ['', Validators.required],
@@ -187,8 +186,6 @@ export class PromptFormComponent implements OnInit {
   }
 
   private async processFile(file: File): Promise<void> {
-    if (!this.isBrowser) return;
-
     this.selectedFile = file;
 
     if (!this.promptForm.controls.title.value) {
@@ -214,56 +211,50 @@ export class PromptFormComponent implements OnInit {
     image.src = objectUrl;
 
     try {
-      // Loaded on demand so the gallery's bundle does not carry it.
-      //
-      // `ng serve` prints a Vite warning about a dynamic import it "cannot analyze".
-      // That import is inside exifr itself — a fallback for Node-only modules that never
-      // runs in a browser — so it is expected and harmless. It does not appear in
-      // `ng build`. Both of exifr's builds contain it, and importing the deep ESM path
-      // to dodge it costs the package's type declarations, which is not a good trade.
-      const exifr = (await import('exifr')).default;
-
-      // Automatic1111 writes its settings into a PNG tEXt chunk keyed "parameters";
-      // other tools put the same string in the JPEG EXIF UserComment field.
-      const metadata = await exifr.parse(file, true);
-      const rawParams = metadata?.parameters || metadata?.UserComment;
-      if (rawParams) {
-        this.parseSDParameters(String(rawParams));
-        this.toastService.show('ดึงข้อมูลจากรูปภาพสำเร็จ (METADATA_EXTRACTED)', 'success');
+      const params = await this.readGenerationParams(file);
+      if (params) {
+        this.applyGenerationParams(params);
+        const from = params.source === 'comfyui' ? 'ComfyUI' : 'A1111';
+        this.toastService.show(`ดึงข้อมูลจากรูปภาพสำเร็จ (METADATA_EXTRACTED: ${from})`, 'success');
       }
     } catch (error) {
       console.warn('Metadata parsing skipped or failed', error);
     }
   }
 
-  private parseSDParameters(rawText: string): void {
-    const positive = rawText.split('Negative prompt:')[0].split('Steps:')[0].trim();
+  /**
+   * PNGs (what A1111 and ComfyUI produce) are read with our own text-chunk reader, which
+   * handles iTXt — non-Latin prompts — and chunks anywhere in the file. exifr stays as the
+   * fallback for JPEG/WebP, where the settings sit in EXIF UserComment.
+   */
+  private async readGenerationParams(file: File): Promise<GenerationParams | null> {
+    const fromPng = extractGenerationParams(await readPngTextChunks(file));
+    if (fromPng) return fromPng;
 
-    const negative = rawText.includes('Negative prompt:')
-      ? rawText.split('Negative prompt:')[1].split('Steps:')[0].trim()
-      : '';
+    // Loaded on demand, and now only for non-PNG files.
+    //
+    // `ng serve` prints a Vite warning about a dynamic import it "cannot analyze". That
+    // import is inside exifr itself — a fallback for Node-only modules that never runs in
+    // a browser — so it is expected and harmless, and it does not appear in `ng build`.
+    const exifr = (await import('exifr')).default;
+    return extractGenerationParams(await exifr.parse(file, true));
+  }
 
-    const settingsPart = rawText.includes('Steps:') ? `Steps:${rawText.split('Steps:')[1]}` : '';
-    const getValue = (key: string): string | null => {
-      const match = settingsPart.match(new RegExp(`${key}:\\s*([^,]+)`, 'i'));
-      return match ? match[1].trim() : null;
-    };
-
-    const steps = getValue('Steps');
-    const cfg = getValue('CFG scale');
+  /** Fills only what the image actually carried; anything missing keeps its current value. */
+  private applyGenerationParams(params: GenerationParams): void {
     const current = this.promptForm.getRawValue();
 
     this.promptForm.patchValue({
-      positivePrompt: positive,
-      negativePrompt: negative,
-      steps: steps ? Number.parseInt(steps, 10) : current.steps,
-      sampler: getValue('Sampler') ?? current.sampler,
-      cfgScale: cfg ? Number.parseFloat(cfg) : current.cfgScale,
-      seed: getValue('Seed') ?? current.seed,
-      modelName: getValue('Model') ?? current.modelName,
+      positivePrompt: params.positivePrompt,
+      negativePrompt: params.negativePrompt,
+      steps: params.steps ?? current.steps,
+      sampler: params.sampler ?? current.sampler,
+      cfgScale: params.cfgScale ?? current.cfgScale,
+      seed: params.seed ?? current.seed,
+      modelName: params.modelName ?? current.modelName,
     });
 
-    this.checkNsfwKeywords(positive, negative);
+    this.checkNsfwKeywords(params.positivePrompt, params.negativePrompt);
   }
 
   protected onSubmit(): void {
