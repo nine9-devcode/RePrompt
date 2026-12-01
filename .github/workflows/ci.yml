@@ -61,6 +61,6 @@ jobs:
       - name: Test
         run: npm test -- --watch=false --browsers=ChromeHeadless
 
-      # No route is prerendered, so this must succeed with no API running.
+      # A plain client-side build: nothing is rendered on the server, so no API is needed.
       - name: Build
         run: npm run build

@@ -5,12 +5,11 @@ import {
   ElementRef,
   OnDestroy,
   OnInit,
-  PLATFORM_ID,
   inject,
   signal,
   viewChild,
 } from '@angular/core';
-import { NgClass, isPlatformBrowser } from '@angular/common';
+import { NgClass } from '@angular/common';
 import { RouterLink } from '@angular/router';
 import { Prompt, Suggestions } from '../../core/models/prompt.model';
 import { PromptService } from '../../core/services/prompt.service';
@@ -48,7 +47,6 @@ const PAGE_SIZE = 20;
 export class PromptListComponent implements OnInit, AfterViewInit, OnDestroy {
   private readonly promptService = inject(PromptService);
   private readonly toastService = inject(ToastService);
-  private readonly isBrowser = isPlatformBrowser(inject(PLATFORM_ID));
   protected readonly settings = inject(SettingsService);
 
   protected readonly prompts = signal<Prompt[]>([]);
@@ -84,8 +82,6 @@ export class PromptListComponent implements OnInit, AfterViewInit, OnDestroy {
   }
 
   ngAfterViewInit(): void {
-    if (!this.isBrowser) return;
-
     this.observer = new IntersectionObserver(
       entries => {
         this.sentinelVisible = entries.some(entry => entry.isIntersecting);
@@ -206,7 +202,7 @@ export class PromptListComponent implements OnInit, AfterViewInit, OnDestroy {
   protected openModal(prompt: Prompt): void {
     if (!prompt.images?.length) return;
     this.selectedPrompt.set(prompt);
-    if (this.isBrowser) document.body.style.overflow = 'hidden';
+    document.body.style.overflow = 'hidden';
   }
 
   protected closeModal(): void {
@@ -215,7 +211,6 @@ export class PromptListComponent implements OnInit, AfterViewInit, OnDestroy {
   }
 
   protected copyToClipboard(payload: { text: string; message: string }): void {
-    if (!this.isBrowser) return;
     navigator.clipboard.writeText(payload.text).then(
       () => this.toastService.show(payload.message, 'success'),
       error => {
@@ -275,6 +270,6 @@ export class PromptListComponent implements OnInit, AfterViewInit, OnDestroy {
   }
 
   private restoreScroll(): void {
-    if (this.isBrowser) document.body.style.overflow = '';
+    document.body.style.overflow = '';
   }
 }

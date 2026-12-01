@@ -5,7 +5,6 @@ import {
   ElementRef,
   HostListener,
   OnDestroy,
-  PLATFORM_ID,
   computed,
   inject,
   input,
@@ -13,7 +12,7 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
-import { DatePipe, isPlatformBrowser } from '@angular/common';
+import { DatePipe } from '@angular/common';
 import { RouterLink } from '@angular/router';
 import { Prompt } from '../../../core/models/prompt.model';
 import { PromptService } from '../../../core/services/prompt.service';
@@ -29,7 +28,6 @@ import { NsfwOverlayComponent } from '../../../shared/components/nsfw-overlay/ns
 })
 export class PromptDetailModalComponent implements AfterViewInit, OnDestroy {
   private readonly promptService = inject(PromptService);
-  private readonly isBrowser = isPlatformBrowser(inject(PLATFORM_ID));
   protected readonly settings = inject(SettingsService);
 
   readonly prompt = input.required<Prompt>();
@@ -75,7 +73,6 @@ export class PromptDetailModalComponent implements AfterViewInit, OnDestroy {
   );
 
   ngAfterViewInit(): void {
-    if (!this.isBrowser) return;
     this.previouslyFocused = document.activeElement as HTMLElement | null;
     this.dialog()?.nativeElement.focus();
   }
@@ -112,7 +109,7 @@ export class PromptDetailModalComponent implements AfterViewInit, OnDestroy {
    * Listening on the document also means a drag that leaves the image still tracks.
    */
   protected startPan(event: MouseEvent): void {
-    if (!this.isBrowser || this.zoomScale() <= 1) return;
+    if (this.zoomScale() <= 1) return;
     event.preventDefault();
 
     this.panStartX = event.clientX - this.panX();
@@ -129,7 +126,6 @@ export class PromptDetailModalComponent implements AfterViewInit, OnDestroy {
   }
 
   private endPan(): void {
-    if (!this.isBrowser) return;
     if (this.onPanMove) document.removeEventListener('mousemove', this.onPanMove);
     if (this.onPanEnd) document.removeEventListener('mouseup', this.onPanEnd);
     this.onPanMove = undefined;

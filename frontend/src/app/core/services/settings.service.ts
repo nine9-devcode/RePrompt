@@ -1,5 +1,4 @@
-import { Injectable, PLATFORM_ID, computed, inject, signal } from '@angular/core';
-import { isPlatformBrowser } from '@angular/common';
+import { Injectable, computed, signal } from '@angular/core';
 
 export type CensorStyle = 'blur' | 'pixel' | 'block';
 
@@ -21,8 +20,6 @@ const STORAGE_KEYS = {
  */
 @Injectable({ providedIn: 'root' })
 export class SettingsService {
-  private readonly isBrowser = isPlatformBrowser(inject(PLATFORM_ID));
-
   readonly showNsfw = signal(false);
   readonly strictHideNsfw = signal(false);
   readonly blurAmount = signal(DEFAULT_BLUR_AMOUNT);
@@ -38,8 +35,6 @@ export class SettingsService {
   );
 
   constructor() {
-    if (!this.isBrowser) return;
-
     this.readAll();
 
     // Another tab changed a setting; mirror it here.
@@ -114,6 +109,6 @@ export class SettingsService {
   }
 
   private write(key: string, value: string): void {
-    if (this.isBrowser) localStorage.setItem(key, value);
+    localStorage.setItem(key, value);
   }
 }
